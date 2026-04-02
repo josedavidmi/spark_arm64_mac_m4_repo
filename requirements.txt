@@ -1,0 +1,11 @@
+pyspark
+jupyterlab
+notebook
+jupyter-server
+ipykernel
+findspark
+pandas
+numpy
+pyarrow
+matplotlib
+polars

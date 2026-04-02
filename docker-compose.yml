@@ -1,0 +1,235 @@
+services:
+  spark-master:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark-arm64
+      args:
+        SPARK_VERSION: "4.1.1"
+        HADOOP_PROFILE: "hadoop3"
+    image: spark-arm64-local:4.1.1
+    platform: linux/arm64/v8
+    container_name: spark-master
+    hostname: spark-master
+    restart: unless-stopped
+    command:
+      - bash
+      - -lc
+      - |
+        mkdir -p /tmp/spark-events
+
+        cat > /opt/spark/conf/spark-defaults.conf <<'EOF'
+        spark.eventLog.enabled true
+        spark.eventLog.dir file:///tmp/spark-events
+        spark.history.fs.logDirectory file:///tmp/spark-events
+        spark.history.ui.port 18080
+        spark.master spark://spark-master:7077
+        EOF
+
+        exec /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master \
+          --host spark-master \
+          --port 7077 \
+          --webui-port 8080
+    ports:
+      - "7077:7077"
+      - "8080:8080"
+    volumes:
+      - spark-events:/tmp/spark-events
+      - ./apps:/opt/spark-apps
+    networks:
+      - spark-net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080 >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  spark-worker-1:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark-arm64
+      args:
+        SPARK_VERSION: "4.1.1"
+        HADOOP_PROFILE: "hadoop3"
+    image: spark-arm64-local:4.1.1
+    platform: linux/arm64/v8
+    container_name: spark-worker-1
+    hostname: spark-worker-1
+    restart: unless-stopped
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    command:
+      - bash
+      - -lc
+      - |
+        until nc -z spark-master 7077; do
+          echo "Esperando a spark-master..."
+          sleep 2
+        done
+
+        exec /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker \
+          spark://spark-master:7077 \
+          --webui-port 8081 \
+          --cores 3 \
+          --memory 6g
+    ports:
+      - "8081:8081"
+    volumes:
+      - spark-events:/tmp/spark-events
+      - ./apps:/opt/spark-apps
+    networks:
+      - spark-net
+
+  spark-worker-2:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark-arm64
+      args:
+        SPARK_VERSION: "4.1.1"
+        HADOOP_PROFILE: "hadoop3"
+    image: spark-arm64-local:4.1.1
+    platform: linux/arm64/v8
+    container_name: spark-worker-2
+    hostname: spark-worker-2
+    restart: unless-stopped
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    command:
+      - bash
+      - -lc
+      - |
+        until nc -z spark-master 7077; do
+          echo "Esperando a spark-master..."
+          sleep 2
+        done
+
+        exec /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker \
+          spark://spark-master:7077 \
+          --webui-port 8081 \
+          --cores 3 \
+          --memory 6g
+    ports:
+      - "8082:8081"
+    volumes:
+      - spark-events:/tmp/spark-events
+      - ./apps:/opt/spark-apps
+    networks:
+      - spark-net
+
+  spark-history:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark-arm64
+      args:
+        SPARK_VERSION: "4.1.1"
+        HADOOP_PROFILE: "hadoop3"
+    image: spark-arm64-local:4.1.1
+    platform: linux/arm64/v8
+    container_name: spark-history
+    hostname: spark-history
+    restart: unless-stopped
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    command:
+      - bash
+      - -lc
+      - |
+        mkdir -p /tmp/spark-events
+
+        cat > /opt/spark/conf/spark-defaults.conf <<'EOF'
+        spark.history.fs.logDirectory file:///tmp/spark-events
+        spark.history.ui.port 18080
+        EOF
+
+        exec /opt/spark/bin/spark-class org.apache.spark.deploy.history.HistoryServer
+    ports:
+      - "18080:18080"
+    volumes:
+      - spark-events:/tmp/spark-events
+      - ./apps:/opt/spark-apps
+    networks:
+      - spark-net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:18080 >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  spark-notebook:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark-arm64
+      args:
+        SPARK_VERSION: "4.1.1"
+        HADOOP_PROFILE: "hadoop3"
+    image: spark-arm64-local:4.1.1
+    platform: linux/arm64/v8
+    container_name: spark-notebook
+    hostname: spark-notebook
+    restart: unless-stopped
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    environment:
+      PYSPARK_PYTHON: python3
+      PYSPARK_DRIVER_PYTHON: python3
+    command:
+      - bash
+      - -lc
+      - |
+        until nc -z spark-master 7077; do
+          echo "Esperando a spark-master..."
+          sleep 2
+        done
+
+        mkdir -p /tmp/spark-events
+
+        cat > /opt/spark/conf/spark-defaults.conf <<'EOF'
+        spark.master spark://spark-master:7077
+        spark.eventLog.enabled true
+        spark.eventLog.dir file:///tmp/spark-events
+        spark.driver.host spark-notebook
+        spark.driver.bindAddress 0.0.0.0
+        EOF
+
+        exec jupyter lab \
+          --ip=0.0.0.0 \
+          --port=8888 \
+          --no-browser \
+          --allow-root \
+          --ServerApp.token='' \
+          --ServerApp.password=''
+    ports:
+      - "8888:8888"
+      - "4040:4040"
+      - "4041:4041"
+      - "4042:4042"
+      - "4043:4043"
+      - "4044:4044"
+      - "4045:4045"
+    volumes:
+      - ./notebooks:/opt/notebooks
+      - ./apps:/opt/spark-apps
+      - ./data:/opt/data
+      - spark-events:/tmp/spark-events
+    working_dir: /opt/notebooks
+    shm_size: "2g"
+    networks:
+      - spark-net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8888/lab >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+volumes:
+  spark-events:
+
+networks:
+  spark-net:
+    driver: bridge
